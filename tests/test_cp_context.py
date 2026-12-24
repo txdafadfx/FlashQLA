@@ -24,6 +24,35 @@ from ref_context import ref_intra_context, ref_inter_context
 DEV = "cuda:0"
 
 
+@pytest.mark.gpu
+@pytest.mark.parametrize("prepared", [False, True])
+def test_chunk_indices_preserve_empty_documents(prepared):
+    cu_cpu = torch.tensor([0, 0, 1, 1, CHUNK_SIZE + 2, CHUNK_SIZE + 2], dtype=torch.int32)
+    cu = cu_cpu.to(DEV)
+    if prepared:
+        prepare_varlen_metadata(cu, cu_cpu)
+
+    offsets, total = prepare_chunk_offsets(cu, CHUNK_SIZE)
+    assert offsets.tolist() == [0, 0, 1, 1, 3, 3]
+    assert total == 3
+    assert prepare_chunk_indices(cu, CHUNK_SIZE).tolist() == [[1, 0], [3, 0], [3, 1]]
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("cu_list", [[0], [0, 0, 0], [0, 0, 8192, 8192, 8257]])
+@pytest.mark.parametrize("force", [False, True])
+def test_auto_cp_empty_documents(cu_list, force):
+    cu = torch.tensor(cu_list, dtype=torch.int32, device=DEV)
+    ctx = build_cp_context(cu, enable_inter=False, num_v_heads=4, force_intra_cp=force)
+    assert ctx.cu_seqlens is cu
+    if not cu_list[-1]:
+        assert not ctx.is_intra
+    else:
+        assert ctx.is_intra or not force
+        if ctx.is_intra:
+            assert ctx.intra_cp_cu_seqlens[ctx.seq_map_r2c.long()].tolist() == cu_list
+
+
 def _assert_intra(ctx, ref):
     assert ctx.intra_cp_cu_seqlens.tolist() == ref["cp_cu"]
     assert ctx.seq_map_r2c.tolist() == ref["r2c"]
@@ -81,6 +110,7 @@ _INTER_CASES = [
     pytest.param([0, 1024, 2048, 3072], 3, id="per-card-ws3"),      # boundary on every card edge
     pytest.param([0, 512, 4096], 2, id="head-inside-card0-ws2"),    # first boundary inside card 0
     pytest.param([0, 512, 700, 2048], 2, id="mid-inside-card0-ws2"),  # short seq wholly inside card 0
+    pytest.param([0, 64, 64, 128, 256], 2, id="empty-inside-card0-ws2"),
     pytest.param([0, 1024, 3072, 4096], 2, id="tail-inside-card1-ws2"),  # short tail seq in last card
     pytest.param([0, 519, 3072], 3, id="odd-boundary-ws3"),         # boundary off any round grid
 ]
@@ -131,6 +161,33 @@ def stub_group(monkeypatch):
         return group
 
     return make
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("intra", [False, True])
+@pytest.mark.parametrize("offsets", [[0], [0, 0, 0]])
+def test_inter_empty_batch(stub_group, offsets, intra):
+    from flash_qla import chunk_gated_delta_rule
+
+    cu = torch.tensor(offsets, dtype=torch.int32, device=DEV)
+    x = torch.empty(1, 0, 4, 128, device=DEV, dtype=torch.bfloat16)
+    g = torch.empty(1, 0, 4, device=DEV)
+    h0 = torch.randn(len(offsets) - 1, 4, 128, 128, device=DEV, requires_grad=True)
+    dht = torch.randn_like(h0)
+    for rank in range(2):
+        ctx = build_cp_context(
+            cu, group=stub_group(2, rank), enable_intra=intra,
+            num_v_heads=4, force_intra_cp=intra,
+        )
+        assert ctx.is_inter and not ctx.is_intra
+        assert ctx.cu_seqlens.tolist() == offsets
+        assert ctx.pre_num_ranks == ctx.post_num_ranks == 0
+        o, ht = chunk_gated_delta_rule(
+            x, x, x, g, g, initial_state=h0, cp_context=ctx, output_final_state=True,
+        )
+        assert o.shape == x.shape
+        assert torch.equal(ht, h0)
+        assert torch.equal(torch.autograd.grad(ht, h0, dht)[0], dht)
 
 
 @pytest.mark.gpu

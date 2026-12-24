@@ -109,19 +109,21 @@ def prepare_lens(cu_seqlens: torch.LongTensor) -> torch.LongTensor:
     return torch.diff(cu_seqlens)
 
 
+def _chunk_indices(counts: torch.Tensor) -> torch.Tensor:
+    # Empty documents own no chunks but still occupy a sequence ID.
+    seq = torch.repeat_interleave(counts.long())
+    starts = counts.cumsum(0) - counts
+    pos = torch.arange(seq.numel(), device=counts.device) - starts[seq]
+    return torch.stack((seq, pos), dim=1)
+
+
 @tensor_cache
 def _fallback_prepare_chunk_indices(
     cu_seqlens: torch.LongTensor,
     chunk_size: int,
 ) -> torch.LongTensor:
     cu_seqlens_cpu = copy_to_host(cu_seqlens)
-    indices = torch.cat(
-        [
-            torch.arange(n)
-            for n in tilelang.cdiv(prepare_lens(cu_seqlens_cpu), chunk_size).tolist()
-        ]
-    )
-    indices = torch.stack([indices.eq(0).cumsum(0) - 1, indices], 1)
+    indices = _chunk_indices(tilelang.cdiv(prepare_lens(cu_seqlens_cpu), chunk_size))
     return copy_to_device(indices, cu_seqlens.device, dtype=cu_seqlens.dtype)
 
 
@@ -167,9 +169,7 @@ def prepare_varlen_metadata(
 
     counts = (lengths + CHUNK_SIZE - 1) // CHUNK_SIZE
     offsets = torch.cat((counts.new_zeros(1), counts.cumsum(0)))
-    # Match the original indices.eq(0).cumsum()-1 semantics, including empty documents.
-    positions = torch.cat([torch.arange(n) for n in counts.tolist()]) if counts.numel() else torch.empty(0, dtype=torch.long)
-    indices = torch.stack((positions.eq(0).cumsum(0) - 1, positions), dim=1)
+    indices = _chunk_indices(counts)
 
     cp_context = None
     if group is not None or num_v_heads is not None:

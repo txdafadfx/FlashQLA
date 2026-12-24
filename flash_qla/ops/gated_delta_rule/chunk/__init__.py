@@ -47,7 +47,14 @@ from .cp import (
     _create_cu_seqlens,
 )
 
-from flash_qla.utils import input_guard
+from flash_qla.utils import input_guard, prepare_chunk_indices
+
+
+def _no_chunks(q, cu_seqlens):
+    # A padded input can have storage even when every document is empty.
+    return q.numel() == 0 or (
+        cu_seqlens is not None and prepare_chunk_indices(cu_seqlens, CHUNK_SIZE).numel() == 0
+    )
 
 
 def _auto_intra_cp_context(k, v, cu_seqlens, auto_cp, is_train,
@@ -95,6 +102,19 @@ def chunk_gated_delta_rule_fwd(
         cp_context = _auto_intra_cp_context(
             k, v, cu_seqlens, auto_cp, is_train,
         )
+
+    if _no_chunks(q, cp_context.cu_seqlens):
+        n = q.shape[0] if cp_context.cu_seqlens is None else cp_context.num_seqs
+        state_shape = (v.shape[2], k.shape[-1], v.shape[-1])
+        if state_v_first:
+            state_shape = (v.shape[2], v.shape[-1], k.shape[-1])
+        h = k.new_empty((q.shape[0], 0, *state_shape)) if output_h else None
+        final_state = None
+        if output_final_state:
+            final_state = (initial_state.to(dtype=torch.float32, copy=True) if initial_state is not None
+                           else k.new_zeros((n, *state_shape), dtype=torch.float32))
+        A = k.new_zeros((*beta.shape, CHUNK_SIZE))
+        return torch.zeros_like(g), A, torch.zeros_like(v), h, final_state, None
 
     g = chunk_local_cumsum(
         g=g,
@@ -165,6 +185,12 @@ def chunk_gated_delta_rule_bwd(
         cp_context = _auto_intra_cp_context(
             k, v, cu_seqlens, auto_cp, is_train=True,
         )
+
+    if _no_chunks(q, cp_context.cu_seqlens):
+        dh0 = None
+        if initial_state is not None:
+            dh0 = dht.clone() if dht is not None else torch.zeros_like(initial_state, dtype=torch.float32)
+        return torch.zeros_like(q), torch.zeros_like(k), torch.zeros_like(v), torch.zeros_like(beta), torch.zeros_like(g), dh0
 
     h0, dht = cp_preprocess_bwd(
         cp_context, q=q, k=k, v=v, a=A, g=g, beta=beta, do=do, dht=dht, scale=scale,

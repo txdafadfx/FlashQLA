@@ -331,71 +331,72 @@ def tilelang_fused_chunk_gdr_bwd(
             CONSUMER_S_NREG = 160
 
             # Prefetch the last chunk of data
-            if state_v_first:
-                T.copy(
-                    h[batch_idx, chunk_start_idx + num_iters - 1, bh, 0:DV, 0:DK//2],
-                    h_shared,
-                )
-            else:
-                T.copy(
-                    h[batch_idx, chunk_start_idx + num_iters - 1, bh, 0:DK//2, 0:DV],
-                    h_shared,
-                )
-            for j_s, j_k in T.Parallel(block_S, DK):
-                if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
-                    # q_shared
-                    tmp_shared_2_1[j_s, j_k] = q[
-                        batch_idx,
-                        seq_start_idx + (num_iters - 1) * block_S + j_s,
-                        bhg,
-                        j_k,
-                    ]
+            if num_iters > 0:
+                if state_v_first:
+                    T.copy(
+                        h[batch_idx, chunk_start_idx + num_iters - 1, bh, 0:DV, 0:DK//2],
+                        h_shared,
+                    )
                 else:
-                    tmp_shared_2_1[j_s, j_k] = 0
-            for j_s, j_k in T.Parallel(block_S, DK):
-                if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
-                    k_shared[j_s, j_k] = k[
-                        batch_idx,
-                        seq_start_idx + (num_iters - 1) * block_S + j_s,
-                        bhg,
-                        j_k,
-                    ]
-                else:
-                    k_shared[j_s, j_k] = 0
-            for j_s, j_t in T.Parallel(block_S, block_S):
-                if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
-                    a_shared[j_s, j_t] = a[
-                        batch_idx,
-                        seq_start_idx + (num_iters - 1) * block_S + j_s,
-                        bh,
-                        j_t,
-                    ]
-                else:
-                    a_shared[j_s, j_t] = 0
-            for j_s, j_v in T.Parallel(block_S, DV):
-                if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
-                    do_shared[j_s, j_v] = do[
-                        batch_idx,
-                        seq_start_idx + (num_iters - 1) * block_S + j_s,
-                        bh,
-                        j_v,
-                    ]
-                else:
-                    do_shared[j_s, j_v] = 0
-            for j_s in T.Parallel(block_S):
-                if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
-                    g_shared[j_s] = g[
-                        batch_idx, seq_start_idx + (num_iters - 1) * block_S + j_s, bh
-                    ]
-                else:
-                    g_shared[j_s] = g[batch_idx, seq_end_idx - 1, bh]
-            for j_s in T.Parallel(block_S):
-                if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
-                    b_shared[j_s] = b[
-                        batch_idx, seq_start_idx + (num_iters - 1) * block_S + j_s, bh
-                    ]
-                else:
-                    b_shared[j_s] = 0
+                    T.copy(
+                        h[batch_idx, chunk_start_idx + num_iters - 1, bh, 0:DK//2, 0:DV],
+                        h_shared,
+                    )
+                for j_s, j_k in T.Parallel(block_S, DK):
+                    if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
+                        # q_shared
+                        tmp_shared_2_1[j_s, j_k] = q[
+                            batch_idx,
+                            seq_start_idx + (num_iters - 1) * block_S + j_s,
+                            bhg,
+                            j_k,
+                        ]
+                    else:
+                        tmp_shared_2_1[j_s, j_k] = 0
+                for j_s, j_k in T.Parallel(block_S, DK):
+                    if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
+                        k_shared[j_s, j_k] = k[
+                            batch_idx,
+                            seq_start_idx + (num_iters - 1) * block_S + j_s,
+                            bhg,
+                            j_k,
+                        ]
+                    else:
+                        k_shared[j_s, j_k] = 0
+                for j_s, j_t in T.Parallel(block_S, block_S):
+                    if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
+                        a_shared[j_s, j_t] = a[
+                            batch_idx,
+                            seq_start_idx + (num_iters - 1) * block_S + j_s,
+                            bh,
+                            j_t,
+                        ]
+                    else:
+                        a_shared[j_s, j_t] = 0
+                for j_s, j_v in T.Parallel(block_S, DV):
+                    if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
+                        do_shared[j_s, j_v] = do[
+                            batch_idx,
+                            seq_start_idx + (num_iters - 1) * block_S + j_s,
+                            bh,
+                            j_v,
+                        ]
+                    else:
+                        do_shared[j_s, j_v] = 0
+                for j_s in T.Parallel(block_S):
+                    if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
+                        g_shared[j_s] = g[
+                            batch_idx, seq_start_idx + (num_iters - 1) * block_S + j_s, bh
+                        ]
+                    else:
+                        g_shared[j_s] = g[batch_idx, seq_end_idx - 1, bh]
+                for j_s in T.Parallel(block_S):
+                    if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
+                        b_shared[j_s] = b[
+                            batch_idx, seq_start_idx + (num_iters - 1) * block_S + j_s, bh
+                        ]
+                    else:
+                        b_shared[j_s] = 0
             if tx < 128:
                 T.set_max_nreg(CONSUMER_S_NREG, 1)
 
@@ -1234,7 +1235,7 @@ def tilelang_fused_chunk_gdr_bwd(
                 T.set_max_nreg(PRODUCER_NREG, 0)
 
                 if tx < 384 + 32:
-                    for i_s in T.serial(num_iters - 1):
+                    for i_s in T.serial(T.max(num_iters - 1, 0)):
                         chunk_idx = num_iters - i_s - 2
                         left = seq_start_idx + chunk_idx * block_S
                         right = left + block_S
@@ -1316,7 +1317,7 @@ def tilelang_fused_chunk_gdr_bwd(
                             T.copy(dqkv_shared, dq[batch_idx, left:right, bh, 0:DK])
 
                 elif tx < 384 + 96:  # TODO: set padding to 0
-                    for i_s in T.serial(num_iters - 1):
+                    for i_s in T.serial(T.max(num_iters - 1, 0)):
                         chunk_idx = num_iters - i_s - 2
                         left = seq_start_idx + chunk_idx * block_S
                         right = left + block_S

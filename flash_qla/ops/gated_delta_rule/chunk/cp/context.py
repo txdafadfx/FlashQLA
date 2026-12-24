@@ -388,6 +388,14 @@ def _calc_inter_cp_seqs(
     cu_seqlens_cpu = cu_seqlens_cpu.to(dtype=torch.long)
 
     total_tokens = cu_seqlens_cpu[-1].item()
+    if total_tokens == 0:
+        # No rank owns tokens. Keep the document slots so h0 and dht pass through.
+        return FlashQLACPContext(
+            is_inter=True, group=group, cu_seqlens=cu_seqlens,
+            cu_seqlens_cpu=cu_seqlens_cpu, is_first_rank=True, is_last_rank=True,
+            pre_num_ranks=0, post_num_ranks=0, pre_num_conv_tokens=0,
+            conv1d_kernel_size=conv1d_kernel_size,
+        )
     assert total_tokens % world_size == 0, (
         f"inter-card CP requires total tokens ({total_tokens}) divisible by "
         f"world_size ({world_size}); pad/reshape the global sequence to a multiple of world_size."
@@ -402,7 +410,7 @@ def _calc_inter_cp_seqs(
 
     local_cu_seqlens_cpu = (
         subset_cu_seqlens.clamp(min=rank_start, max=rank_end) - rank_start
-    ).unique_consecutive().to(torch.int32)
+    ).to(torch.int32)
     local_cu_seqlens_gpu = copy_to_device(
         local_cu_seqlens_cpu, cu_seqlens.device, non_blocking=True)
 
@@ -695,11 +703,17 @@ def _calc_intra_cp_seqs(
     raw_cu_seqlens_list = cu_seqlens_cpu.tolist()
     seqlens = [raw_cu_seqlens_list[i + 1] - raw_cu_seqlens_list[i]
                for i in range(len(raw_cu_seqlens_list) - 1)]
+    if any(x < 0 for x in seqlens):
+        raise ValueError(f"invalid sequence lengths: {seqlens}")
     num_chunks = [tilelang.cdiv(x, chunk_size) for x in seqlens]
+    # Price only nonempty sequences, keeping every document in the partition maps.
+    active = [c for c in num_chunks if c]
+    if not active:
+        return FlashQLACPContext(cu_seqlens=raw_cu_seqlens)
 
     if AUTOCP_MODEL:
         use_cp, max_local_chunks = autocp_decide(
-            num_chunks=num_chunks, num_v_heads=num_v_heads,
+            num_chunks=active, num_v_heads=num_v_heads,
             P=MULTI_PROCESSOR_COUNT, chunk=chunk_size, is_train=is_train, g=g,
         )
     else:
@@ -710,13 +724,13 @@ def _calc_intra_cp_seqs(
             RuntimeWarning, stacklevel=2,
         )
         use_cp, max_local_chunks = _heuristic_intra_cp(
-            num_chunks, num_v_heads, is_train)
+            active, num_v_heads, is_train)
 
     if force_intra_cp and not use_cp:
         use_cp = True
         if max_local_chunks is None:
             _, max_local_chunks = _heuristic_intra_cp(
-                num_chunks, num_v_heads, is_train)
+                active, num_v_heads, is_train)
 
     if not use_cp:
         return FlashQLACPContext(is_intra=False, cu_seqlens=raw_cu_seqlens)

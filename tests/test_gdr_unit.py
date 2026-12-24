@@ -796,6 +796,52 @@ def test_backend_dispatch():
         assert tilelang_prepare_dh.target == _PPU_TARGET
 
 
+@pytest.mark.gpu
+@pytest.mark.parametrize("tokens,offsets", [(0, None), (0, [0]), (0, [0, 0, 0]), (128, [0, 0, 0])])
+def test_empty_input(tokens, offsets):
+    from flash_qla import chunk_gated_delta_rule
+
+    q, k, v, g, beta, do, _, _, h0, dht, cu, _ = make_inputs(
+        1, tokens, 2, 4, offsets is not None, offsets, True, False,
+    )
+    inputs = tuple(x.requires_grad_() for x in (q, k, v, g, beta, h0))
+    o, ht = chunk_gated_delta_rule(
+        *inputs[:5], initial_state=h0, cu_seqlens=cu, output_final_state=True,
+    )
+    assert torch.equal(o, torch.zeros_like(v))
+    assert torch.equal(ht, h0)
+    grads = torch.autograd.grad((o, ht), inputs, (do, dht))
+    for grad in grads[:-1]:
+        assert torch.count_nonzero(grad) == 0
+    assert torch.equal(grads[-1], dht)
+
+
+@pytest.mark.gpu
+@pytest.mark.needs_bwd
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("state_v_first", [False, True], ids=["kv", "vk"])
+def test_empty_documents_preserve_states_and_gradients(force, state_v_first):
+    from flash_qla import chunk_gated_delta_rule
+
+    q, k, v, g, beta, do, _, _, h0, dht, cu, _ = make_inputs(
+        1, 130, 2, 4, True, [0, 0, 65, 65, 130, 130], True, state_v_first,
+    )
+    inputs = tuple(x.requires_grad_() for x in (q, k, v, g, beta, h0))
+
+    def run(lengths, states, terminal):
+        o, ht = chunk_gated_delta_rule(
+            *inputs[:5], initial_state=states, cu_seqlens=lengths,
+            output_final_state=True, force_intra_cp=force, state_v_first=state_v_first,
+        )
+        return o, ht, *torch.autograd.grad((o, ht), (*inputs[:5], states), (do, terminal))
+
+    o, ht, *grads, dh0 = run(cu, h0, dht)
+    assert torch.equal(ht[::2], h0[::2])
+    assert torch.equal(dh0[::2], dht[::2])
+    ref = run(cu[::2].contiguous(), h0[1::2].contiguous(), dht[1::2].contiguous())
+    torch.testing.assert_close((o, ht[1::2], *grads, dh0[1::2]), ref, rtol=0, atol=0)
+
+
 # Zero-length segment must pass h0 through (or zeros) without NaN/Inf.
 @pytest.mark.gpu
 @pytest.mark.parametrize("num_v_heads", [16, 32], ids=["hv16", "hv32"])

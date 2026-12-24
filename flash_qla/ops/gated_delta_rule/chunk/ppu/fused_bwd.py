@@ -234,83 +234,84 @@ def tilelang_fused_chunk_gdr_bwd(
             # q/k/v/a/do prefetches are overlapped with h's cp.async.
             # g_shared cannot use cp.async (OOB uses clamp, not zero-fill).
             # b_shared OOB is zero-fill, compatible with cp.async.
-            if state_v_first:
-                T.async_copy(
-                    h[batch_idx, chunk_start_idx + num_iters - 1, bh, 0:DV, 0:DK],
-                    h_shared,
-                )
-            else:
-                T.async_copy(
-                    h[batch_idx, chunk_start_idx + num_iters - 1, bh, 0:DK, 0:DV],
-                    h_shared,
-                )
-            for j_s, j_k in T.Parallel(block_S, DK):
-                if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
-                    q_shared[j_s, j_k] = q[
-                        batch_idx,
-                        seq_start_idx + (num_iters - 1) * block_S + j_s,
-                        bhg,
-                        j_k,
-                    ]
+            if num_iters > 0:
+                if state_v_first:
+                    T.async_copy(
+                        h[batch_idx, chunk_start_idx + num_iters - 1, bh, 0:DV, 0:DK],
+                        h_shared,
+                    )
                 else:
-                    q_shared[j_s, j_k] = 0
-            for j_s, j_k in T.Parallel(block_S, DK):
-                if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
-                    k_shared[j_s, j_k] = k[
-                        batch_idx,
-                        seq_start_idx + (num_iters - 1) * block_S + j_s,
-                        bhg,
-                        j_k,
-                    ]
-                else:
-                    k_shared[j_s, j_k] = 0
-            for j_s, j_v in T.Parallel(block_S, DV):
-                if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
-                    v_shared[j_s, j_v] = v[
-                        batch_idx,
-                        seq_start_idx + (num_iters - 1) * block_S + j_s,
-                        bh,
-                        j_v,
-                    ]
-                else:
-                    v_shared[j_s, j_v] = 0
-            for j_s, j_t in T.Parallel(block_S, block_S):
-                if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
-                    a_shared[j_s, j_t] = a[
-                        batch_idx,
-                        seq_start_idx + (num_iters - 1) * block_S + j_s,
-                        bh,
-                        j_t,
-                    ]
-                else:
-                    a_shared[j_s, j_t] = 0
-            for j_s, j_v in T.Parallel(block_S, DV):
-                if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
-                    do_shared[j_s, j_v] = dout[
-                        batch_idx,
-                        seq_start_idx + (num_iters - 1) * block_S + j_s,
-                        bh,
-                        j_v,
-                    ]
-                else:
-                    do_shared[j_s, j_v] = 0
-            for j_s in T.Parallel(block_S):
-                if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
-                    g_shared[j_s] = g[
-                        batch_idx, seq_start_idx + (num_iters - 1) * block_S + j_s, bh
-                    ]
-                else:
-                    g_shared[j_s] = g[batch_idx, seq_end_idx - 1, bh]
-            for j_s in T.Parallel(block_S):
-                if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
-                    b_shared[j_s] = b[
-                        batch_idx, seq_start_idx + (num_iters - 1) * block_S + j_s, bh
-                    ]
-                else:
-                    b_shared[j_s] = 0
+                    T.async_copy(
+                        h[batch_idx, chunk_start_idx + num_iters - 1, bh, 0:DK, 0:DV],
+                        h_shared,
+                    )
+                for j_s, j_k in T.Parallel(block_S, DK):
+                    if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
+                        q_shared[j_s, j_k] = q[
+                            batch_idx,
+                            seq_start_idx + (num_iters - 1) * block_S + j_s,
+                            bhg,
+                            j_k,
+                        ]
+                    else:
+                        q_shared[j_s, j_k] = 0
+                for j_s, j_k in T.Parallel(block_S, DK):
+                    if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
+                        k_shared[j_s, j_k] = k[
+                            batch_idx,
+                            seq_start_idx + (num_iters - 1) * block_S + j_s,
+                            bhg,
+                            j_k,
+                        ]
+                    else:
+                        k_shared[j_s, j_k] = 0
+                for j_s, j_v in T.Parallel(block_S, DV):
+                    if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
+                        v_shared[j_s, j_v] = v[
+                            batch_idx,
+                            seq_start_idx + (num_iters - 1) * block_S + j_s,
+                            bh,
+                            j_v,
+                        ]
+                    else:
+                        v_shared[j_s, j_v] = 0
+                for j_s, j_t in T.Parallel(block_S, block_S):
+                    if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
+                        a_shared[j_s, j_t] = a[
+                            batch_idx,
+                            seq_start_idx + (num_iters - 1) * block_S + j_s,
+                            bh,
+                            j_t,
+                        ]
+                    else:
+                        a_shared[j_s, j_t] = 0
+                for j_s, j_v in T.Parallel(block_S, DV):
+                    if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
+                        do_shared[j_s, j_v] = dout[
+                            batch_idx,
+                            seq_start_idx + (num_iters - 1) * block_S + j_s,
+                            bh,
+                            j_v,
+                        ]
+                    else:
+                        do_shared[j_s, j_v] = 0
+                for j_s in T.Parallel(block_S):
+                    if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
+                        g_shared[j_s] = g[
+                            batch_idx, seq_start_idx + (num_iters - 1) * block_S + j_s, bh
+                        ]
+                    else:
+                        g_shared[j_s] = g[batch_idx, seq_end_idx - 1, bh]
+                for j_s in T.Parallel(block_S):
+                    if seq_start_idx + (num_iters - 1) * block_S + j_s < seq_end_idx:
+                        b_shared[j_s] = b[
+                            batch_idx, seq_start_idx + (num_iters - 1) * block_S + j_s, bh
+                        ]
+                    else:
+                        b_shared[j_s] = 0
 
-            # Wait for h_shared cp.async to complete
-            T.ptx_wait_group(0)
+                # Wait for h_shared cp.async to complete
+                T.ptx_wait_group(0)
 
             if use_dht:
                 if state_v_first:
